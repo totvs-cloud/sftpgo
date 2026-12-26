@@ -1,4 +1,4 @@
-<!--
+{{- /* tcloud: patch-mfa */ -}}<!--
 Copyright (C) 2023 Nicola Murino
 
 This WebUI uses the KeenThemes Bootstrap Templates:
@@ -35,6 +35,7 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
                 <span data-i18n="2fa.msg_info"></span>
             </div>
         </div>
+        {{- if not .RequiredProtocols}}
         <button type="button" id="disable_btn" class="btn btn-danger ms-4 px-6 align-self-center text-nowrap">
             <span data-i18n="general.disable" class="indicator-label">
                 Disable
@@ -44,6 +45,7 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
                 <span class="spinner-border spinner-border-sm align-middle ms-2"></span>
             </span>
         </button>
+        {{- end}}
     </div>
 </div>
 {{- end}}
@@ -71,11 +73,13 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
             </div>
         </div>
         {{- end}}
-        <div class="form-group row mt-10">
+        <div class="form-group row mt-10{{if eq (len .TOTPConfigs) 1}} d-none{{end}}">
             <label for="id_config" data-i18n="general.configuration" class="col-md-3 col-form-label">Configuration</label>
             <div class="col-md-9">
                 <select id="id_config" name="config_name" class="form-select" data-control="i18n-select2" data-hide-search="true">
+                    {{- if ne (len .TOTPConfigs) 1}}
                     <option value="">---</option>
+                    {{- end}}
                     {{range .TOTPConfigs}}
                     <option value="{{.}}" {{if eq . $.TOTPConfig.ConfigName}}selected{{end}}>{{.}}</option>
                     {{end}}
@@ -91,8 +95,10 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
                 <select id="id_protocols" name="multi_factor_protocols" class="form-select" data-control="i18n-select2" data-hide-search="true" data-close-on-select="false" multiple="multiple">
                     <option></option>
                     {{range $protocol := .Protocols}}
-                    <option value="{{$protocol}}" {{range $p :=$.TOTPConfig.Protocols }}{{if eq $p $protocol}}selected{{end}}{{end}}>{{$protocol}}
+                    {{- if ne $protocol "FTP"}}
+                    <option value="{{$protocol}}" {{range $p :=$.TOTPConfig.Protocols }}{{if eq $p $protocol}}selected{{end}}{{end}}{{if not $.TOTPConfig.Enabled}}{{range $r := $.RequiredProtocols}}{{if eq $r $protocol}}selected{{end}}{{end}}{{end}}>{{$protocol}}
                     </option>
+                    {{- end}}
                     {{end}}
                 </select>
             </div>
@@ -653,7 +659,11 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
                     }
                 }).then((result) => {
                     if (result.isConfirmed){
+                        //{{- if and (not .TOTPConfig.Enabled) .RequiredProtocols}}
+                        window.location.replace('{{.LogoutURL}}');
+                        //{{- else}}
                         location.reload();
+                        //{{- end}}
                     }
                 });
             }).catch(function (error) {

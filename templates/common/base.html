@@ -190,6 +190,8 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
     lngs.de = { nativeName: 'Deutsch' };
     //{{- else if eq . "fr" }}
     lngs.fr = { nativeName: 'Français' };
+    //{{- else if eq . "pt" }}
+    lngs.pt = { nativeName: 'Português (Brasil)' };
     //{{- else if eq . "es" }}
     lngs.es = { nativeName: 'Español' };
     //{{- else if eq . "zh-CN" }}
@@ -218,6 +220,8 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
                 debug: false,
                 supportedLngs: Object.keys(lngs),
                 fallbackLng: Object.keys(lngs)[0],
+                load: 'languageOnly',
+                detection: { order: ['querystring', 'localStorage'], caches: ['localStorage'] },
                 backend: {
                     backends: [
                         i18nextLocalStorageBackend,
@@ -225,7 +229,7 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
                     ],
                     backendOptions: [{
                         expirationTime: 7 * 24 * 60 * 60 * 1000, // 7 days
-                        defaultVersion: '{{.Version}}'
+                        defaultVersion: '{{.Version}}-tcloudc18a4ae8ca'
                     }, {
                         loadPath: '{{.StaticURL}}/locales/{{"{{lng}}"}}/{{"{{ns}}"}}.json?_='+new Date().getTime().toString()
                     }
@@ -879,8 +883,9 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
         {{- end}}
         {{- template "globalstyle" .CSPNonce }}
         {{- range .Branding.ExtraCSS}}
-        <link href="{{$.StaticURL}}{{.}}" rel="stylesheet" type="text/css">
+        <link href="{{$.StaticURL}}{{.}}?v=2d168cdb" rel="stylesheet" type="text/css">
         {{- end}}
+        <link href="{{.StaticURL}}/branding/totvs/tcloud-webclient.css?v=907b20f5" rel="stylesheet" type="text/css"/>
         {{- template "commonjs" .CSPNonce }}
     </head>
 
@@ -1163,7 +1168,11 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
                 });
             }
         </script>
+		<script {{- if .CSPNonce}} nonce="{{.CSPNonce}}"{{- end}} src="{{.StaticURL}}/branding/totvs/tcloud.js?v=875a2b72"></script>
+		<script {{- if .CSPNonce}} nonce="{{.CSPNonce}}"{{- end}} src="{{.StaticURL}}/branding/totvs/validation.js?v=08e23227"></script>
 		{{- block "extra_js" .}}{{- end}}
+        {{- if .LoggedUser.Username}}<!-- tcloud:connect -->{{- end}}
+        <script {{- if .CSPNonce}} nonce="{{.CSPNonce}}"{{- end}} src="{{.StaticURL}}/branding/totvs/tcloud-webclient.js?v=67c2763e"></script>
     </body>
 </html>
 {{- end}}

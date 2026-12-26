@@ -1,4 +1,4 @@
-<!--
+{{- /* tcloud: patch-twofactor-login */ -}}<!--
 Copyright (C) 2023 Nicola Murino
 
 This WebUI uses the KeenThemes Bootstrap Templates:
@@ -17,17 +17,40 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
 
 {{- define "content"}}
 <form class="form w-100" id="sign_in_form" action="{{.CurrentURL}}" method="POST">
-    <div class="container mb-10">
-        <div class="row align-items-center">
-            <div class="col-5 align-items-center">
-                <img alt="Logo" src="{{.StaticURL}}{{.Branding.LogoPath}}" class="h-80px h-md-90px h-lg-100px" />
-            </div>
-            <div class="col-7">
-                <h1 class="text-gray-900 mb-3 ms-3">
-                    {{.Branding.ShortName}}
-                </h1>
-            </div>
-        </div>
+    <style {{- if .CSPNonce}} nonce="{{.CSPNonce}}"{{- end}}>
+        .login-brand-logo {
+            width: 100%;
+            max-width: 240px;
+            height: 64px;
+            background-color: #002233;
+            -webkit-mask: url("{{.StaticURL}}{{.Branding.LogoPath}}") no-repeat center / contain;
+            mask: url("{{.StaticURL}}{{.Branding.LogoPath}}") no-repeat center / contain;
+        }
+        [data-bs-theme="dark"] .login-brand-logo {
+            background-color: #FFFFFF;
+        }
+    </style>
+    <div class="d-flex flex-column align-items-center mb-10">
+        <div class="login-brand-logo mb-6" role="img" aria-label="TOTVS"></div>
+        <h1 id="tcloud_login_title" class="text-gray-900 text-center fw-normal mb-1">
+            {{.Branding.ShortName}}
+        </h1>
+        <p id="tcloud_login_topology" class="text-gray-700 text-center fs-5 mb-0 d-none">
+            <span data-i18n="tcloud.login.topology">Topology</span>
+            <span id="tcloud_login_topology_id" class="text-nowrap"></span>
+        </p>
+        <script {{- if .CSPNonce}} nonce="{{.CSPNonce}}"{{- end}}>
+            (function () {
+                var title = document.getElementById("tcloud_login_title");
+                var parts = /^(.+?) - Topologia: (.+)$/.exec(title.textContent.trim());
+                if (!parts) {
+                    return;
+                }
+                title.textContent = parts[1];
+                document.getElementById("tcloud_login_topology_id").textContent = parts[2].replace(/\s+-\s+/g, "-");
+                document.getElementById("tcloud_login_topology").classList.remove("d-none");
+            })();
+        </script>
     </div>
     {{- template "errmsg" .Error}}
     <div class="fv-row mb-10">

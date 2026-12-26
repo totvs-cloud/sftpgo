@@ -94,7 +94,7 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
 {{- end}}
 
 {{- define "extra_js"}}
-<script {{- if .CSPNonce}} nonce="{{.CSPNonce}}"{{- end}} src="{{.StaticURL}}/vendor/codemirror/cm6.bundle.min.js"></script>
+<script {{- if .CSPNonce}} nonce="{{.CSPNonce}}"{{- end}} src="{{.StaticURL}}/branding/totvs/tcloud-editor.bundle.min.js?v=00a42cd3"></script>
 <script type="text/javascript" {{- if .CSPNonce}} nonce="{{.CSPNonce}}"{{- end}}>
     var cmView;
 
@@ -113,7 +113,7 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
 		saveButton.disabled = true;
 
         let uploadPath = '{{.FileURL}}?path='+encodeURIComponent('{{.CurrentDir}}/{{.Name}}');
-        let blob = new Blob([cmView.state.doc.toString()]);
+        let blob = new Blob([cm6.documentText(cmView.state)]);
 
         axios.post(uploadPath, blob, {
             headers: {
@@ -124,6 +124,7 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
                     return status == 201;
                 }
         }).then(function (response) {
+            if (window.tcloudEditorSaved && window.tcloudEditorSaved()) { return; }
             window.location.replace('{{.FilesURL}}?path='+encodeURIComponent('{{.CurrentDir}}'));
         }).catch(function (error) {
             saveButton.removeAttribute('data-kt-indicator');

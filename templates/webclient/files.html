@@ -1116,7 +1116,7 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
                     let shareURL = '{{.ShareURL}}';
                     let currentDir = '{{.CurrentDir}}';
                     let ts = new Date().getTime().toString();
-                    window.open(`${shareURL}?path=${currentDir}&files=${files}&_=${ts}`,'_blank');
+                    window.location.assign(`${shareURL}?path=${currentDir}&files=${files}&_=${ts}`);
                 });
             }
 
@@ -1763,7 +1763,7 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
         let shareURL = '{{.ShareURL}}';
         let currentDir = '{{.CurrentDir}}';
         let ts = new Date().getTime().toString();
-        window.open(`${shareURL}?path=${currentDir}&files=${files}&_=${ts}`,'_blank');
+        window.location.assign(`${shareURL}?path=${currentDir}&files=${files}&_=${ts}`);
     }
 
     function renameItem(meta) {
