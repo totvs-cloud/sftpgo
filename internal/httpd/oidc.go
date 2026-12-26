@@ -863,7 +863,7 @@ func safeRedirectTarget(next, base string) (string, bool) {
 func (s *httpdServer) oidcLoginRedirect(w http.ResponseWriter, r *http.Request, audience tokenAudience) {
 	pendingAuth := newOIDCPendingAuth(audience)
 	if audience == tokenAudienceWebClient {
-		if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {
+		if target, ok := safeWebClientNext(r.URL.Query().Get("next")); ok {
 			pendingAuth.Next = target
 		}
 	}
@@ -1113,7 +1113,7 @@ func loginOIDCUser(w http.ResponseWriter, r *http.Request, token oidcToken, next
 		http.Redirect(w, r, webUsersPath, http.StatusFound)
 		return
 	}
-	if target, ok := safeRedirectTarget(next, webClientFilesPath); ok {
+	if target, ok := safeWebClientNext(next); ok {
 		http.Redirect(w, r, target, http.StatusFound)
 		return
 	}

@@ -3495,7 +3495,7 @@ func TestGetFileWriterErrors(t *testing.T) {
 		nil,
 		nil,
 	)
-	_, err := connection.getFileWriter("name")
+	_, err := connection.getFileWriter("name", 0)
 	assert.Error(t, err)
 
 	user.FsConfig.Provider = sdk.S3FilesystemProvider
@@ -3512,7 +3512,7 @@ func TestGetFileWriterErrors(t *testing.T) {
 		nil,
 		nil,
 	)
-	_, err = connection.getFileWriter("/path")
+	_, err = connection.getFileWriter("/path", 0)
 	assert.Error(t, err)
 }
 

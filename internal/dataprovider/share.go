@@ -166,6 +166,9 @@ func (s *Share) hashPassword() error {
 	if err := ValidatePasswordLength(s.Password); err != nil {
 		return err
 	}
+	if err := validateSharePasswordMinLength(s.Password); err != nil {
+		return err
+	}
 	user, err := GetUserWithGroupSettings(s.Username, "")
 	if err != nil {
 		return util.NewGenericError(fmt.Sprintf("unable to validate user: %v", err))

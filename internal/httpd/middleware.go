@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -50,22 +49,33 @@ func (k *contextKey) String() string {
 func validateJWTToken(w http.ResponseWriter, r *http.Request, audience tokenAudience) error {
 	token, err := jwt.FromContext(r.Context())
 
-	var redirectPath string
+	var loginPath, redirectPath string
 	if audience == tokenAudienceWebAdmin {
-		redirectPath = webAdminLoginPath
+		loginPath = webAdminLoginPath
+		redirectPath = loginPath
 	} else {
-		redirectPath = webClientLoginPath
-		if uri := r.RequestURI; strings.HasPrefix(uri, webClientFilesPath) {
-			redirectPath += "?next=" + url.QueryEscape(uri)
-		}
+		loginPath = webClientLoginPath
+		redirectPath = webClientExpiredLoginURL(r.RequestURI)
 	}
 
 	isAPIToken := (audience == tokenAudienceAPI || audience == tokenAudienceAPIUser)
 
 	doRedirect := func(message string, err error) {
-		if isAPIToken {
+		switch {
+		case isAPIToken:
 			sendAPIResponse(w, r, err, message, http.StatusUnauthorized)
-		} else {
+		case !isBrowserNavigation(r):
+			// fetch/XHR: o 302 seria seguido em silêncio e o cliente receberia
+			// 200 + HTML do login, sem sinal para reagir. O 401 é o sinal.
+			//
+			// O header carrega só o caminho da tela de login (respeitando
+			// base_url), não o redirectPath: aqui r.RequestURI é a URI da
+			// chamada de AJAX, e um next apontando para /web/client/dirs
+			// devolveria JSON cru depois do login. O destino é a página em que
+			// o usuário está, que só o cliente conhece — ele monta o resto.
+			w.Header().Set("X-Login-URL", loginPath)
+			sendAPIResponse(w, r, err, message, http.StatusUnauthorized)
+		default:
 			http.Redirect(w, r, redirectPath, http.StatusFound)
 		}
 	}

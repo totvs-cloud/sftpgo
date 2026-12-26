@@ -1581,7 +1581,7 @@ func moveAcrossRoots(fsSrc, fsDst Fs, roots moveRoots, source, target string, in
 			source, info.Mode().String())
 		return numFiles, filesSize, true, nil
 	}
-	if err := copyFileAcrossRoots(fsSrc, fsDst, source, target, recursion == 0); err != nil {
+	if err := copyFileAcrossRoots(fsSrc, fsDst, source, target, recursion == 0 && checks&CheckNoReplace == 0); err != nil {
 		return numFiles, filesSize, false, err
 	}
 	SetPathPermissions(fsDst, target, uid, gid)

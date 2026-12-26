@@ -444,6 +444,16 @@ func (c *Connection) handleSFTPUploadToNewFile(fs vfs.Fs, pflags sftp.FileOpenFl
 		c.Log(logger.LevelInfo, "denying file write due to quota limits")
 		return nil, c.GetQuotaExceededError()
 	}
+	// SFTP's SSH_FXP_OPEN carries no size, so incomingSize is always unknown
+	// here and this check can only enforce the margin floor. The real
+	// enforcement is the CapWriteSizeToDisk below: it turns the same budget
+	// into a hard write ceiling that BaseTransfer.CheckWrite applies while
+	// the data streams in. A new file frees nothing, hence freedBytes 0.
+	diskBudget, err := common.CheckDiskCapacity(fs, resolvedPath, 0, 0)
+	if err != nil {
+		c.Log(logger.LevelInfo, "denying file write due to physical disk capacity, path %q: %v", requestPath, err)
+		return nil, err
+	}
 
 	if _, err := common.ExecutePreAction(c.BaseConnection, common.OperationPreUpload, resolvedPath, requestPath, 0, 0); err != nil {
 		c.Log(logger.LevelDebug, "upload for file %q denied by pre action: %v", requestPath, err)
@@ -461,6 +471,7 @@ func (c *Connection) handleSFTPUploadToNewFile(fs vfs.Fs, pflags sftp.FileOpenFl
 
 	// we can get an error only for resume
 	maxWriteSize, _ := c.GetMaxWriteSize(diskQuota, false, 0, fs.IsUploadResumeSupported())
+	maxWriteSize = common.CapWriteSizeToDisk(maxWriteSize, diskBudget)
 
 	baseTransfer := common.NewBaseTransfer(file, c.BaseConnection, cancelFn, resolvedPath, filePath, requestPath,
 		common.TransferUpload, 0, 0, maxWriteSize, 0, true, fs, transferQuota)
@@ -477,7 +488,6 @@ func (c *Connection) handleSFTPUploadToExistingFile(fs vfs.Fs, pflags sftp.FileO
 		c.Log(logger.LevelInfo, "denying file write due to quota limits")
 		return nil, c.GetQuotaExceededError()
 	}
-
 	osFlags := getOSOpenFlags(pflags)
 	if osFlags&os.O_EXCL != 0 && (vfs.IsLocalOrCryptoFs(fs) || vfs.IsSFTPFs(fs)) {
 		c.Log(logger.LevelInfo, "exclusive open denied, the file %q exists", requestPath)
@@ -488,6 +498,24 @@ func (c *Connection) handleSFTPUploadToExistingFile(fs vfs.Fs, pflags sftp.FileO
 	// for upload resumes OpenSSH sets the APPEND flag while WinSCP does not set it,
 	// so we suppose this is an upload resume if the TRUNCATE flag is not set
 	isResume := !isTruncate
+	// The capacity guard runs here, after isTruncate is known, because that is
+	// what decides whether the existing file's bytes count towards this
+	// upload's budget: with O_TRUNC on the same path the fs.Create below drops
+	// them before a single new byte is written. A resume appends to that
+	// content instead, so it frees nothing, and so does an atomic upload
+	// (SFTPGo >= 2.8.0): it writes to a separate temporary file while the
+	// existing one stays on disk until the upload completes. fileSize is the pre-existing file's on-disk size; SFTP never
+	// knows the incoming size, hence incomingSize 0 -- the enforcement for it
+	// is the CapWriteSizeToDisk applied to maxWriteSize further down.
+	freedBytes := int64(0)
+	if isTruncate && filePath == resolvedPath {
+		freedBytes = fileSize
+	}
+	diskBudget, err := common.CheckDiskCapacity(fs, resolvedPath, 0, freedBytes)
+	if err != nil {
+		c.Log(logger.LevelInfo, "denying file write due to physical disk capacity, path %q: %v", requestPath, err)
+		return nil, err
+	}
 	// if there is a size limit the remaining size cannot be 0 here, since quotaResult.HasSpace
 	// will return false in this case and we deny the upload before.
 	// For Cloud FS GetMaxWriteSize will return unsupported operation
@@ -546,6 +574,8 @@ func (c *Connection) handleSFTPUploadToExistingFile(fs vfs.Fs, pflags sftp.FileO
 	}
 
 	vfs.SetPathPermissions(fs, filePath, c.User.GetUID(), c.User.GetGID())
+
+	maxWriteSize = common.CapWriteSizeToDisk(maxWriteSize, diskBudget)
 
 	baseTransfer := common.NewBaseTransfer(file, c.BaseConnection, cancelFn, resolvedPath, filePath, requestPath,
 		common.TransferUpload, minWriteOffset, initialSize, maxWriteSize, truncatedSize, false, fs, transferQuota)

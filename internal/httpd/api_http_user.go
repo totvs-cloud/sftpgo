@@ -288,6 +288,11 @@ func uploadUserFile(w http.ResponseWriter, r *http.Request) {
 
 	_ = connection.User.CheckFsRoot(connection.ID)
 	filePath := connection.User.GetCleanedPath(r.URL.Query().Get("path"))
+	if r.URL.Query().Has("mkdir_parents") {
+		// The upload queue always sends it. The text editor does not: each save
+		// would leave a version in the trash.
+		connection.KeepReplaced()
+	}
 	if getBoolQueryParam(r, "mkdir_parents") {
 		if err = connection.CheckParentDirs(path.Dir(filePath)); err != nil {
 			sendAPIResponse(w, r, err, "Error checking parent directories", getMappedStatusCode(err))
@@ -298,9 +303,13 @@ func uploadUserFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func doUploadFile(w http.ResponseWriter, r *http.Request, connection *Connection, filePath string) error {
-	writer, err := connection.getFileWriter(filePath)
+	incomingSize := r.ContentLength
+	if incomingSize < 0 {
+		incomingSize = 0 // unknown (e.g. chunked transfer-encoding): treat as unknown size
+	}
+	writer, err := connection.getFileWriter(filePath, incomingSize)
 	if err != nil {
-		sendAPIResponse(w, r, err, fmt.Sprintf("Unable to write file %q", filePath), getMappedStatusCode(err))
+		sendAPIResponse(w, r, err, fmt.Sprintf("Unable to write file %q", filePath), trashStatusCode(err))
 		return err
 	}
 	_, err = io.Copy(writer, r.Body)
@@ -382,7 +391,7 @@ func doUploadFiles(w http.ResponseWriter, r *http.Request, connection *Connectio
 		defer file.Close()
 
 		filePath := path.Join(parentDir, path.Base(util.CleanPath(f.Filename)))
-		writer, err := connection.getFileWriter(filePath)
+		writer, err := connection.getFileWriter(filePath, f.Size)
 		if err != nil {
 			sendAPIResponse(w, r, err, fmt.Sprintf("Unable to write file %q", f.Filename), getMappedStatusCode(err))
 			return uploaded
@@ -433,7 +442,11 @@ func deleteUserFile(w http.ResponseWriter, r *http.Request) {
 		sendAPIResponse(w, r, err, fmt.Sprintf("Unable delete %q, it is not a file/symlink", name), http.StatusBadRequest)
 		return
 	}
-	err = connection.RemoveFile(fs, p, name, fi)
+	if connection.TrashEnabled() {
+		_, err = connection.MoveToTrash(name)
+	} else {
+		err = connection.RemoveFile(fs, p, name, fi)
+	}
 	if err != nil {
 		sendAPIResponse(w, r, err, fmt.Sprintf("Unable to delete file %q", name), getMappedStatusCode(err))
 		return

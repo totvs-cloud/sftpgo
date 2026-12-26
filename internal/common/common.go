@@ -475,6 +475,7 @@ func startPeriodicChecks(duration time.Duration, isShared int) {
 	_, err = eventScheduler.AddFunc(fmt.Sprintf("@every %s", accountsCheckInterval), Connections.checkAccounts)
 	util.PanicOnError(err)
 	logger.Info(logSender, "", "scheduled accounts check, interval %s", accountsCheckInterval)
+	startTrash()
 }
 
 // ActiveTransfer defines the interface for the current active transfers

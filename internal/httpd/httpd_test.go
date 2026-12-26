@@ -3865,13 +3865,16 @@ func TestLoginRedirectNext(t *testing.T) {
 	rr := executeRequest(req)
 	checkResponseCode(t, http.StatusFound, rr)
 	redirectURI := rr.Header().Get("Location")
-	assert.Equal(t, webClientLoginPath+"?next="+url.QueryEscape(uri), redirectURI)
+	// expired=1 sinaliza ao branding que a sessao expirou (em vez de logout
+	// voluntario); nao participa do POST, entao o action do form fica sem ele
+	loginURI := webClientLoginPath + "?next=" + url.QueryEscape(uri)
+	assert.Equal(t, loginURI+"&expired=1", redirectURI)
 	// render the login page
 	req, err = http.NewRequest(http.MethodGet, redirectURI, nil)
 	assert.NoError(t, err)
 	rr = executeRequest(req)
 	checkResponseCode(t, http.StatusOK, rr)
-	assert.Contains(t, rr.Body.String(), fmt.Sprintf("action=%q", redirectURI))
+	assert.Contains(t, rr.Body.String(), fmt.Sprintf("action=%q", loginURI))
 	// now login the user and check the redirect
 	loginCookie, csrfToken, err := getCSRFTokenMock(webClientLoginPath, defaultRemoteAddr)
 	assert.NoError(t, err)
@@ -3905,7 +3908,25 @@ func TestLoginRedirectNext(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotEmpty(t, loginCookie)
 	form = getLoginForm(defaultUsername, defaultPassword, csrfToken)
-	unsupportedURI := webClientLoginPath + "?next=" + url.QueryEscape(webClientProfilePath)
+	// paginas do WebClient fora de /web/client/files agora sao destinos
+	// validos: expirar em /profile devolve o usuario para /profile
+	supportedURI := webClientLoginPath + "?next=" + url.QueryEscape(webClientProfilePath)
+	req, err = http.NewRequest(http.MethodPost, supportedURI, bytes.NewBuffer([]byte(form.Encode())))
+	assert.NoError(t, err)
+	req.RemoteAddr = defaultRemoteAddr
+	req.RequestURI = supportedURI
+	setLoginCookie(req, loginCookie)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rr = executeRequest(req)
+	checkResponseCode(t, http.StatusFound, rr)
+	assert.Equal(t, webClientProfilePath, rr.Header().Get("Location"))
+	// ... exceto as rotas de auth: voltar para o logout deslogaria o usuario
+	// no instante seguinte ao login
+	loginCookie, csrfToken, err = getCSRFTokenMock(webClientLoginPath, defaultRemoteAddr)
+	assert.NoError(t, err)
+	assert.NotEmpty(t, loginCookie)
+	form = getLoginForm(defaultUsername, defaultPassword, csrfToken)
+	unsupportedURI := webClientLoginPath + "?next=" + url.QueryEscape(webClientLogoutPath)
 	req, err = http.NewRequest(http.MethodPost, unsupportedURI, bytes.NewBuffer([]byte(form.Encode())))
 	assert.NoError(t, err)
 	req.RemoteAddr = defaultRemoteAddr
@@ -3920,6 +3941,58 @@ func TestLoginRedirectNext(t *testing.T) {
 	assert.NoError(t, err)
 	err = os.RemoveAll(user.GetHomeDir())
 	assert.NoError(t, err)
+}
+
+func TestExpiredSessionResponse(t *testing.T) {
+	// Sem cookie de sessao: navegacao de browser continua recebendo o 302 do
+	// upstream (o browser resolve sozinho, sem depender de JS), enquanto
+	// fetch/XHR recebe um 401 de verdade -- o 302 seria seguido em silencio e
+	// o front receberia 200 + HTML do login, sem sinal para reagir.
+	uri := webClientDirsPath + "?path=%2F"
+
+	// O header carrega so o caminho do login: aqui a URI e a da chamada de
+	// AJAX, e um next para /web/client/dirs devolveria JSON cru pos-login. O
+	// destino e a pagina em que o usuario esta, que so o cliente conhece.
+	req, err := http.NewRequest(http.MethodGet, uri, nil)
+	assert.NoError(t, err)
+	req.RequestURI = uri
+	req.Header.Set("Sec-Fetch-Dest", "empty")
+	rr := executeRequest(req)
+	checkResponseCode(t, http.StatusUnauthorized, rr)
+	assert.Equal(t, webClientLoginPath, rr.Header().Get("X-Login-URL"))
+	assert.Empty(t, rr.Header().Get("Location"))
+
+	// Ja a navegacao carrega o next completo -- ali a URI e a da propria
+	// pagina e o browser resolve sozinho, sem depender de JS.
+	pageURI := webClientFilesPath + "?path=%2Fsub"
+	req, err = http.NewRequest(http.MethodGet, pageURI, nil)
+	assert.NoError(t, err)
+	req.RequestURI = pageURI
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	rr = executeRequest(req)
+	checkResponseCode(t, http.StatusFound, rr)
+	assert.Equal(t, webClientLoginPath+"?next="+url.QueryEscape(pageURI)+"&expired=1",
+		rr.Header().Get("Location"))
+	assert.Empty(t, rr.Header().Get("X-Login-URL"))
+
+	// Sem destino retornavel nao ha aviso de expiracao: a rota mais comum da
+	// denylist e o proprio logout, onde "sua sessao expirou" seria mentira.
+	req, err = http.NewRequest(http.MethodGet, webClientLogoutPath, nil)
+	assert.NoError(t, err)
+	req.RequestURI = webClientLogoutPath
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	rr = executeRequest(req)
+	checkResponseCode(t, http.StatusFound, rr)
+	assert.Equal(t, webClientLoginPath, rr.Header().Get("Location"))
+
+	// Audience de API ja respondia 401 antes desta mudanca e nao ganha o
+	// header: nao ha tela de login para um cliente de API.
+	req, err = http.NewRequest(http.MethodGet, userDirsPath, nil)
+	assert.NoError(t, err)
+	req.RequestURI = userDirsPath
+	rr = executeRequest(req)
+	checkResponseCode(t, http.StatusUnauthorized, rr)
+	assert.Empty(t, rr.Header().Get("X-Login-URL"))
 }
 
 func TestMustChangePasswordRequirement(t *testing.T) {
@@ -12218,6 +12291,8 @@ func TestWebUserTwoFactoryLoginRedirect(t *testing.T) {
 	loginCookie, csrfToken, err = getCSRFTokenMock(webLoginPath, defaultRemoteAddr)
 	assert.NoError(t, err)
 	form = getLoginForm(defaultUsername, defaultPassword, csrfToken)
+	// paginas do WebClient fora de /web/client/files agora sao destinos
+	// validos e sobrevivem ao segundo fator
 	internalURI := webClientLoginPath + "?next=" + url.QueryEscape(webClientMFAPath)
 	req, err = http.NewRequest(http.MethodPost, internalURI, bytes.NewBuffer([]byte(form.Encode())))
 	assert.NoError(t, err)
@@ -12227,7 +12302,20 @@ func TestWebUserTwoFactoryLoginRedirect(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr = executeRequest(req)
 	assert.Equal(t, http.StatusFound, rr.Code)
-	assert.Equal(t, webClientTwoFactorPath, rr.Header().Get("Location"))
+	twoFactorMFAURI := webClientTwoFactorPath + "?next=" + url.QueryEscape(webClientMFAPath)
+	assert.Equal(t, twoFactorMFAURI, rr.Header().Get("Location"))
+	// o next tem de sobreviver ao RENDER da pagina de segundo fator, nao so ao
+	// redirect: se o action do form perder o next, o POST do passcode cai em
+	// /web/client/files e o destino se perde no ultimo passo da cadeia
+	partialCookie, err := getCookieFromResponse(rr)
+	assert.NoError(t, err)
+	req, err = http.NewRequest(http.MethodGet, twoFactorMFAURI, nil)
+	assert.NoError(t, err)
+	req.RequestURI = twoFactorMFAURI
+	setJWTCookieForReq(req, partialCookie)
+	rr = executeRequest(req)
+	checkResponseCode(t, http.StatusOK, rr)
+	assert.Contains(t, rr.Body.String(), fmt.Sprintf("action=%q", twoFactorMFAURI))
 	// render two factor page
 	req, err = http.NewRequest(http.MethodGet, expectedURI, nil)
 	assert.NoError(t, err)
@@ -18636,6 +18724,16 @@ func TestUserAPIShareErrors(t *testing.T) {
 	assert.Contains(t, rr.Body.String(), "cannot save a share with a redacted password")
 
 	share.Password = "newpass"
+	asJSON, err = json.Marshal(share)
+	assert.NoError(t, err)
+	req, err = http.NewRequest(http.MethodPost, userSharesPath, bytes.NewBuffer(asJSON))
+	assert.NoError(t, err)
+	setBearerForReq(req, token)
+	rr = executeRequest(req)
+	checkResponseCode(t, http.StatusBadRequest, rr)
+	assert.Contains(t, rr.Body.String(), "the share password must have at least 8 characters")
+
+	share.Password = "newpass1"
 	share.AllowFrom = []string{"not valid"}
 	asJSON, err = json.Marshal(share)
 	assert.NoError(t, err)
@@ -20114,7 +20212,7 @@ func TestRenameDifferentResource(t *testing.T) {
 	folderName := "foldercryptfs"
 	f := vfs.BaseVirtualFolder{
 		Name:       folderName,
-		MappedPath: filepath.Join(os.TempDir(), "folderName"),
+		MappedPath: filepath.Join(t.TempDir(), "folderName"),
 		FsConfig: vfs.Filesystem{
 			Provider: sdk.CryptedFilesystemProvider,
 			CryptConfig: vfs.CryptFsConfig{
@@ -20230,7 +20328,7 @@ func TestRenameDifferentResource(t *testing.T) {
 	checkResponseCode(t, http.StatusForbidden, rr)
 	assert.Contains(t, rr.Body.String(), "Cannot perform remove step")
 
-	req, err = http.NewRequest(http.MethodPost, webClientFileMovePath+"?path="+testFileName+"&target="+url.QueryEscape(path.Join("/", "folderPath", testFileName)), nil)
+	req, err = http.NewRequest(http.MethodPost, webClientFileMovePath+"?path="+testFileName+"&target="+url.QueryEscape(path.Join("/", "folderPath", testFileName+"1")), nil)
 	assert.NoError(t, err)
 	req.RemoteAddr = defaultRemoteAddr
 	req.Header.Set("X-CSRF-TOKEN", csrfToken)
@@ -21754,7 +21852,7 @@ func TestWebClientTasksAPI(t *testing.T) {
 	checkResponseCode(t, http.StatusForbidden, rr)
 
 	req, err = http.NewRequest(http.MethodPost, webClientFileMovePath+"?path="+
-		url.QueryEscape(path.Join(testDir, testFileName))+"&target="+url.QueryEscape(testFileName), nil)
+		url.QueryEscape(path.Join(testDir, testFileName))+"&target="+url.QueryEscape(testFileName+"1"), nil)
 	assert.NoError(t, err)
 	req.RemoteAddr = defaultRemoteAddr
 	req.Header.Set("X-CSRF-TOKEN", csrfToken)

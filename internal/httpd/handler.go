@@ -168,7 +168,7 @@ func (c *Connection) getFileReader(name string, offset int64, method string) (*h
 	return newHTTPDFile(baseTransfer, nil, r), nil
 }
 
-func (c *Connection) getFileWriter(name string) (io.WriteCloser, error) {
+func (c *Connection) getFileWriter(name string, incomingSize int64) (io.WriteCloser, error) {
 	c.UpdateLastActivity()
 
 	if ok, _ := c.User.IsFileAllowed(name); !ok {
@@ -190,7 +190,7 @@ func (c *Connection) getFileWriter(name string) (io.WriteCloser, error) {
 		if !c.User.HasPerm(dataprovider.PermUpload, path.Dir(name)) {
 			return nil, c.GetPermissionDeniedError()
 		}
-		return c.handleUploadFile(fs, p, filePath, name, true, 0)
+		return c.handleUploadFile(fs, p, filePath, name, true, 0, incomingSize)
 	}
 
 	if statErr != nil {
@@ -208,10 +208,43 @@ func (c *Connection) getFileWriter(name string) (io.WriteCloser, error) {
 		return nil, c.GetPermissionDeniedError()
 	}
 
-	return c.handleUploadFile(fs, p, filePath, name, false, stat.Size())
+	if filePath == p && c.KeepsReplaced(stat, name) {
+		// Without the credit of the old file, which stays in the disk. If only
+		// the credit makes it fit, it is overwritten in place as always.
+		if _, err := common.CheckDiskCapacity(fs, p, incomingSize, 0); err == nil {
+			return c.replaceKeepingOld(fs, p, name, stat, incomingSize)
+		}
+	}
+	return c.handleUploadFile(fs, p, filePath, name, false, stat.Size(), incomingSize)
 }
 
-func (c *Connection) handleUploadFile(fs vfs.Fs, resolvedPath, filePath, requestPath string, isNewFile bool, fileSize int64) (io.WriteCloser, error) {
+// replaceKeepingOld sends the existing file to the trash and uploads a new one
+// in its place, with the same mode.
+func (c *Connection) replaceKeepingOld(fs vfs.Fs, p, name string, old os.FileInfo, incomingSize int64) (io.WriteCloser, error) {
+	putBack, err := c.MoveReplacedToTrash(name)
+	if err != nil {
+		return nil, err
+	}
+	w, err := c.handleUploadFile(fs, p, p, name, true, 0, incomingSize)
+	if err != nil {
+		putBack()
+		return nil, err
+	}
+	if err := fs.Chmod(p, old.Mode().Perm()); err != nil {
+		c.Log(logger.LevelWarn, "unable to keep the mode of the replaced file %q: %v", p, err)
+	}
+	return w, nil
+}
+
+// incomingSize is the size of the data about to be written, independent of
+// fileSize (which is the pre-existing file's size, used for quota bytes
+// bookkeeping on overwrite). incomingSize <= 0 means unknown (chunked
+// transfer-encoding): common.CheckDiskCapacity can then only enforce the
+// margin floor upfront, and the physical limit is instead applied to
+// maxWriteSize via common.CapWriteSizeToDisk, which BaseTransfer.CheckWrite
+// enforces mid-transfer. An unknown Content-Length is therefore not a way
+// around the guard.
+func (c *Connection) handleUploadFile(fs vfs.Fs, resolvedPath, filePath, requestPath string, isNewFile bool, fileSize int64, incomingSize int64) (io.WriteCloser, error) {
 	if err := common.Connections.IsNewTransferAllowed(c.BaseConnection); err != nil {
 		c.Log(logger.LevelInfo, "denying file write due to transfer count limits")
 		return nil, util.NewI18nError(c.GetPermissionDeniedError(), util.I18nError403Message)
@@ -221,7 +254,23 @@ func (c *Connection) handleUploadFile(fs vfs.Fs, resolvedPath, filePath, request
 		c.Log(logger.LevelInfo, "denying file write due to quota limits")
 		return nil, common.ErrQuotaExceeded
 	}
-	_, err := common.ExecutePreAction(c.BaseConnection, common.OperationPreUpload, resolvedPath, requestPath, fileSize, os.O_TRUNC)
+	// Overwrite in place releases the old file's bytes before the new ones are
+	// written: fs.Create below passes O_TRUNC on the same path, so those bytes
+	// are part of this upload's budget. With atomic uploads (SFTPGo >= 2.8.0)
+	// the upload goes to a separate temporary file and the existing one stays
+	// on disk, unchanged, until the upload completes: both contents coexist
+	// and nothing is released upfront.
+	freedBytes := int64(0)
+	if !isNewFile && filePath == resolvedPath {
+		freedBytes = fileSize
+	}
+	diskBudget, err := common.CheckDiskCapacity(fs, resolvedPath, incomingSize, freedBytes)
+	if err != nil {
+		c.Log(logger.LevelInfo, "denying file write due to physical disk capacity, path %q, incoming size %d: %v",
+			requestPath, incomingSize, err)
+		return nil, err
+	}
+	_, err = common.ExecutePreAction(c.BaseConnection, common.OperationPreUpload, resolvedPath, requestPath, fileSize, os.O_TRUNC)
 	if err != nil {
 		c.Log(logger.LevelDebug, "upload for file %q denied by pre action: %v", requestPath, err)
 		return nil, c.GetPermissionDeniedError()
@@ -229,7 +278,7 @@ func (c *Connection) handleUploadFile(fs vfs.Fs, resolvedPath, filePath, request
 
 	maxWriteSize, _ := c.GetMaxWriteSize(diskQuota, false, fileSize, fs.IsUploadResumeSupported())
 
-	file, w, cancelFn, err := fs.Create(filePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, c.GetCreateChecks(requestPath, isNewFile, false))
+	file, w, cancelFn, err := fs.Create(filePath, c.UploadFlags(fs, filePath, isNewFile), c.GetCreateChecks(requestPath, isNewFile, false))
 	if err != nil {
 		c.Log(logger.LevelError, "error opening existing file, source: %q, err: %+v", filePath, err)
 		return nil, c.GetFsError(fs, err)
@@ -254,6 +303,13 @@ func (c *Connection) handleUploadFile(fs vfs.Fs, resolvedPath, filePath, request
 	}
 
 	vfs.SetPathPermissions(fs, filePath, c.User.GetUID(), c.User.GetGID())
+
+	// Applied last, after every logical adjustment above (including the
+	// maxWriteSize += fileSize truncate credit), so nothing can inflate the
+	// transfer past what the volume can physically take. This is what stops
+	// a chunked upload with no Content-Length: CheckDiskCapacity above saw
+	// incomingSize 0 and could only check the margin floor.
+	maxWriteSize = common.CapWriteSizeToDisk(maxWriteSize, diskBudget)
 
 	baseTransfer := common.NewBaseTransfer(file, c.BaseConnection, cancelFn, resolvedPath, filePath, requestPath,
 		common.TransferUpload, 0, initialSize, maxWriteSize, truncatedSize, isNewFile, fs, transferQuota)

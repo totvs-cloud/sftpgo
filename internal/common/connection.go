@@ -58,6 +58,7 @@ type BaseConnection struct {
 	localAddr  string
 	sync.RWMutex
 	activeTransfers []ActiveTransfer
+	replace         replacePolicy
 }
 
 // NewBaseConnection returns a new BaseConnection
@@ -922,6 +923,12 @@ func (c *BaseConnection) copyFile(virtualSourcePath, virtualTargetPath string, s
 	if err := c.checkCopyPermissions(virtualSourcePath, virtualTargetPath); err != nil {
 		return err
 	}
+	if err := c.checkReplace(dstInfo, virtualTargetPath); err != nil {
+		return err
+	}
+	if err := c.checkCopyDiskCapacity(virtualSourcePath, virtualTargetPath, srcInfo); err != nil {
+		return err
+	}
 	if c.IsSameResource(virtualSourcePath, virtualTargetPath) {
 		fs, fsTargetPath, err := c.GetFsAndResolvedPath(virtualTargetPath)
 		if err != nil {
@@ -1063,6 +1070,11 @@ func (c *BaseConnection) Copy(virtualSourcePath, virtualTargetPath string) error
 		return fmt.Errorf("copying symlinks is not supported: %w", c.GetOpUnsupportedError())
 	}
 	dstInfo, err := c.DoStat(virtualTargetPath, 1, false)
+	if err == nil && !copyInTarget {
+		if err := c.checkReplace(dstInfo, virtualTargetPath); err != nil {
+			return err
+		}
+	}
 	if err == nil && !copyFromSource {
 		copyInTarget = dstInfo.IsDir()
 	}
@@ -1076,6 +1088,9 @@ func (c *BaseConnection) Copy(virtualSourcePath, virtualTargetPath string) error
 		if err != nil && !c.IsNotExistError(err) {
 			return err
 		}
+	}
+	if err := c.checkReplace(dstInfo, destPath); err != nil {
+		return err
 	}
 	createTargetDir := dstInfo == nil || !dstInfo.IsDir()
 	if err := c.checkCopy(srcInfo, dstInfo, virtualSourcePath, destPath); err != nil {
@@ -1112,6 +1127,14 @@ func (c *BaseConnection) Copy(virtualSourcePath, virtualTargetPath string) error
 	}
 	stopKeepAlive := keepConnectionAlive(c, 2*time.Minute)
 	defer stopKeepAlive()
+
+	// A tree is measured as a whole before its first byte is copied. A single
+	// file is checked in copyFile, as is each file of the tree.
+	if srcInfo.IsDir() {
+		if err := c.checkCopyDiskCapacity(virtualSourcePath, destPath, srcInfo); err != nil {
+			return err
+		}
+	}
 
 	return c.doRecursiveCopy(virtualSourcePath, virtualSourcePath, destPath, srcInfo, dstInfo, createTargetDir, 0)
 }
@@ -1161,6 +1184,9 @@ func (c *BaseConnection) renameInternal(virtualSourcePath, virtualTargetPath str
 			// the target is the source entry: the rename replaces nothing
 			dstInfo = nil
 		}
+	}
+	if err := c.checkReplace(dstInfo, virtualTargetPath); err != nil {
+		return err
 	}
 	if dstInfo != nil {
 		if dstInfo.IsDir() {
@@ -1214,7 +1240,7 @@ func (c *BaseConnection) renameInternal(virtualSourcePath, virtualTargetPath str
 		files, size, err = renamer.RenameChecked(fsSourcePath, fsTargetPath, checks,
 			c.getRenameEntryCheckFn(fsSrc, fsDst))
 	} else {
-		files, size, err = fsDst.Rename(fsSourcePath, fsTargetPath, checks)
+		files, size, err = c.renameEntry(fsDst, fsSourcePath, fsTargetPath, checks)
 		if errors.Is(err, vfs.ErrCrossRename) {
 			// The backend cannot rename as a single operation across two
 			// confinement roots: fall back to a non-atomic copy + delete. A symbolic
@@ -1224,8 +1250,11 @@ func (c *BaseConnection) renameInternal(virtualSourcePath, virtualTargetPath str
 				c.Log(logger.LevelInfo, "denying move across roots, the quota is already exceeded")
 				return c.GetGenericError(ErrQuotaExceeded)
 			}
+			if err := c.checkMoveDiskCapacity(fsSrc, fsDst, fsSourcePath, fsTargetPath, srcInfo); err != nil {
+				return err
+			}
 			files, size, err = vfs.RenameAcrossRoots(fsSrc, fsDst, fsSourcePath, fsTargetPath, srcInfo,
-				checks, c.User.GetUID(), c.User.GetGID())
+				c.moveChecks(checks), c.User.GetUID(), c.User.GetGID())
 		}
 	}
 	if err != nil {
@@ -2183,6 +2212,9 @@ func (c *BaseConnection) GetGenericError(err error) error {
 
 // GetFsError converts a filesystem error to a protocol error
 func (c *BaseConnection) GetFsError(fs vfs.Fs, err error) error {
+	if c.isTaken(err) {
+		return os.ErrExist
+	}
 	if fs.IsNotExist(err) {
 		return c.GetNotExistError()
 	} else if fs.IsPermission(err) {

@@ -240,7 +240,27 @@ func (c *scpCommand) handleUploadFile(fs vfs.Fs, resolvedPath, filePath string, 
 		c.sendErrorMessage(nil, err)
 		return err
 	}
-	_, err := common.ExecutePreAction(c.connection.BaseConnection, common.OperationPreUpload, resolvedPath, requestPath,
+	// SCP is the one SSH upload path that *does* announce the size upfront:
+	// sizeToRead comes from the C-record header of the SCP protocol, so
+	// unlike SFTP this can be refused before a byte is read. The cap applied
+	// to maxWriteSize further down still backs it up, in case a client lies
+	// about the size in the header.
+	// An overwrite in place frees the old bytes first (fs.Create passes
+	// O_TRUNC below), so they belong to this upload's budget. An atomic upload
+	// (SFTPGo >= 2.8.0) writes to a separate temporary file and keeps the
+	// existing one until it completes, so it frees nothing upfront.
+	freedBytes := int64(0)
+	if !isNewFile && filePath == resolvedPath {
+		freedBytes = fileSize
+	}
+	diskBudget, err := common.CheckDiskCapacity(fs, resolvedPath, sizeToRead, freedBytes)
+	if err != nil {
+		c.connection.Log(logger.LevelInfo, "denying file write due to physical disk capacity, path %q, incoming size %d: %v",
+			requestPath, sizeToRead, err)
+		c.sendErrorMessage(fs, err)
+		return err
+	}
+	_, err = common.ExecutePreAction(c.connection.BaseConnection, common.OperationPreUpload, resolvedPath, requestPath,
 		fileSize, os.O_TRUNC)
 	if err != nil {
 		c.connection.Log(logger.LevelDebug, "upload for file %q denied by pre action: %v", requestPath, err)
@@ -277,6 +297,8 @@ func (c *scpCommand) handleUploadFile(fs vfs.Fs, resolvedPath, filePath string, 
 	}
 
 	vfs.SetPathPermissions(fs, filePath, c.connection.User.GetUID(), c.connection.User.GetGID())
+
+	maxWriteSize = common.CapWriteSizeToDisk(maxWriteSize, diskBudget)
 
 	baseTransfer := common.NewBaseTransfer(file, c.connection.BaseConnection, cancelFn, resolvedPath, filePath, requestPath,
 		common.TransferUpload, 0, initialSize, maxWriteSize, truncatedSize, isNewFile, fs, transferQuota)

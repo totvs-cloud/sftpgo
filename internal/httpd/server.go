@@ -178,7 +178,7 @@ func (s *httpdServer) renderClientLoginPage(w http.ResponseWriter, r *http.Reque
 		FormDisabled:   s.binding.isWebClientLoginFormDisabled(),
 		CheckRedirect:  true,
 	}
-	if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {
+	if target, ok := safeWebClientNext(r.URL.Query().Get("next")); ok {
 		data.CurrentURL += "?next=" + url.QueryEscape(target)
 	}
 	if s.binding.showAdminLoginURL() {
@@ -190,7 +190,7 @@ func (s *httpdServer) renderClientLoginPage(w http.ResponseWriter, r *http.Reque
 	}
 	if s.binding.OIDC.isEnabled() && !s.binding.isWebClientOIDCLoginDisabled() {
 		data.OpenIDLoginURL = webClientOIDCLoginPath
-		if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {
+		if target, ok := safeWebClientNext(r.URL.Query().Get("next")); ok {
 			data.OpenIDLoginURL += "?next=" + url.QueryEscape(target)
 		}
 	}
@@ -806,7 +806,7 @@ func (s *httpdServer) loginUser(
 	}
 	if audience == tokenAudienceWebClientPartial {
 		redirectPath := webClientTwoFactorPath
-		if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {
+		if target, ok := safeWebClientNext(r.URL.Query().Get("next")); ok {
 			redirectPath += "?next=" + url.QueryEscape(target)
 		}
 		http.Redirect(w, r, redirectPath, http.StatusFound)
@@ -814,7 +814,7 @@ func (s *httpdServer) loginUser(
 	}
 	updateLoginMetrics(user, dataprovider.LoginMethodPassword, ipAddr, err, r)
 	dataprovider.UpdateLastLogin(user)
-	if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {
+	if target, ok := safeWebClientNext(r.URL.Query().Get("next")); ok {
 		http.Redirect(w, r, target, http.StatusFound)
 		return
 	}
@@ -1333,7 +1333,11 @@ func (s *httpdServer) initializeRouter() error {
 
 	s.router.Use(middleware.RequestID)
 	s.router.Use(s.parseHeaders)
-	s.router.Use(logger.NewStructuredLogger(logger.GetLogger()))
+	// tcloud: o /healthz fica fora do log de acesso. Os probes do kubelet batem nele a
+	// cada poucos segundos, e a linha nao informa nada.
+	s.router.Use(middleware.Maybe(logger.NewStructuredLogger(logger.GetLogger()), func(r *http.Request) bool {
+		return r.URL.Path != healthzPath
+	}))
 	s.router.Use(middleware.Recoverer)
 	if s.binding.Security.Enabled {
 		secureMiddleware := secure.New(secure.Options{
@@ -1707,6 +1711,15 @@ func (s *httpdServer) setupWebClientRoutes() {
 
 			router.Get(webClientLogoutPath, s.handleWebClientLogout)
 			router.With(s.checkAuthRequirements, s.refreshCookie).Get(webClientFilesPath, s.handleClientGetFiles)
+			router.With(s.checkAuthRequirements, s.refreshCookie).Get(webClientDiskUsagePath, s.handleClientDiskUsage)
+			router.With(s.checkAuthRequirements, compressor.Handler, s.refreshCookie).Get(webClientTrashPath+jsonAPISuffix, s.handleClientTrash)
+			router.With(s.checkAuthRequirements, s.refreshCookie).Get(webClientTrashPath, s.handleClientTrashPage)
+			router.With(s.checkAuthRequirements, s.checkHTTPUserPerm(sdk.WebClientWriteDisabled), s.verifyCSRFHeader).
+				Delete(webClientTrashPath, emptyUserTrash)
+			router.With(s.checkAuthRequirements, s.checkHTTPUserPerm(sdk.WebClientWriteDisabled), s.verifyCSRFHeader).
+				Delete(webClientTrashPath+"/{id}", deleteUserTrashItem)
+			router.With(s.checkAuthRequirements, s.checkHTTPUserPerm(sdk.WebClientWriteDisabled), s.verifyCSRFHeader).
+				Post(webClientTrashPath+"/{id}/restore", restoreUserTrashItem)
 			router.With(s.checkAuthRequirements, s.refreshCookie).Get(webClientViewPDFPath, s.handleClientViewPDF)
 			router.With(s.checkAuthRequirements, s.refreshCookie).Get(webClientGetPDFPath, s.handleClientGetPDF)
 			router.With(s.checkAuthRequirements, s.refreshCookie, s.verifyCSRFHeader).Get(webClientFilePath, getUserFile)

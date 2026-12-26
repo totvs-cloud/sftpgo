@@ -89,6 +89,7 @@ type baseClientPage struct {
 	CurrentURL      string
 	FilesURL        string
 	SharesURL       string
+	TrashURL        string
 	ShareURL        string
 	ProfileURL      string
 	PingURL         string
@@ -431,6 +432,11 @@ func loadClientTemplates(templatesPath string) {
 		filepath.Join(templatesPath, templateClientDir, templateClientBase),
 		filepath.Join(templatesPath, templateClientDir, templateClientShares),
 	}
+	trashPaths := []string{
+		filepath.Join(templatesPath, templateCommonDir, templateCommonBase),
+		filepath.Join(templatesPath, templateClientDir, templateClientBase),
+		filepath.Join(templatesPath, templateClientDir, templateClientTrash),
+	}
 	sharePaths := []string{
 		filepath.Join(templatesPath, templateCommonDir, templateCommonBase),
 		filepath.Join(templatesPath, templateClientDir, templateClientBase),
@@ -512,6 +518,7 @@ func loadClientTemplates(templatesPath string) {
 	editFileTmpl := util.LoadTemplate(nil, editFilePath...)
 	shareLoginTmpl := util.LoadTemplate(nil, shareLoginPath...)
 	sharesTmpl := util.LoadTemplate(nil, sharesPaths...)
+	trashTmpl := util.LoadTemplate(nil, trashPaths...)
 	shareTmpl := util.LoadTemplate(nil, sharePaths...)
 	forgotPwdTmpl := util.LoadTemplate(nil, forgotPwdPaths...)
 	resetPwdTmpl := util.LoadTemplate(nil, resetPwdPaths...)
@@ -529,6 +536,7 @@ func loadClientTemplates(templatesPath string) {
 	clientTemplates[templateTwoFactorRecovery] = twoFactorRecoveryTmpl
 	clientTemplates[templateClientEditFile] = editFileTmpl
 	clientTemplates[templateClientShares] = sharesTmpl
+	clientTemplates[templateClientTrash] = trashTmpl
 	clientTemplates[templateClientShare] = shareTmpl
 	clientTemplates[templateForgotPassword] = forgotPwdTmpl
 	clientTemplates[templateResetPassword] = resetPwdTmpl
@@ -550,6 +558,7 @@ func (s *httpdServer) getBaseClientPageData(title, currentURL string, w http.Res
 		CurrentURL:      currentURL,
 		FilesURL:        webClientFilesPath,
 		SharesURL:       webClientSharesPath,
+		TrashURL:        trashURLFor(r),
 		ShareURL:        webClientSharePath,
 		ProfileURL:      webClientProfilePath,
 		PingURL:         webClientPingPath,
@@ -659,7 +668,7 @@ func (s *httpdServer) renderClientTwoFactorPage(w http.ResponseWriter, r *http.R
 		Branding:       s.binding.webClientBranding(),
 		Languages:      s.binding.languages(),
 	}
-	if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {
+	if target, ok := safeWebClientNext(r.URL.Query().Get("next")); ok {
 		data.CurrentURL += "?next=" + url.QueryEscape(target)
 	}
 	renderClientTemplate(w, templateTwoFactor, data)
@@ -2304,7 +2313,7 @@ func executeDeleteTask(conn *Connection, task webTaskData) {
 	stopKeepAlive := startKeepAliveTask(task, conn, 2*time.Minute)
 
 	status := http.StatusOK
-	if err := conn.RemoveAll(task.Path); err != nil {
+	if err := removeFromWebClient(conn, task.Path); err != nil {
 		status = getMappedStatusCode(err)
 	}
 
@@ -2316,6 +2325,7 @@ func executeDeleteTask(conn *Connection, task webTaskData) {
 
 func executeRenameTask(conn *Connection, task webTaskData) {
 	defer common.Connections.Remove(conn.GetID())
+	conn.RefuseReplace()
 
 	stopKeepAlive := startKeepAliveTask(task, conn, 2*time.Minute)
 
@@ -2323,7 +2333,7 @@ func executeRenameTask(conn *Connection, task webTaskData) {
 
 	if !conn.IsSameResource(task.Path, task.Target) {
 		if err := conn.Copy(task.Path, task.Target); err != nil {
-			status = getMappedStatusCode(err)
+			status = trashStatusCode(err)
 			stopKeepAlive()
 			task.setFinished(status)
 			err = webTaskMgr.Add(task)
@@ -2331,11 +2341,11 @@ func executeRenameTask(conn *Connection, task webTaskData) {
 			return
 		}
 		if err := conn.RemoveAll(task.Path); err != nil {
-			status = getMappedStatusCode(err)
+			status = trashStatusCode(err)
 		}
 	} else {
 		if err := conn.Rename(task.Path, task.Target); err != nil {
-			status = getMappedStatusCode(err)
+			status = trashStatusCode(err)
 		}
 	}
 
@@ -2347,12 +2357,13 @@ func executeRenameTask(conn *Connection, task webTaskData) {
 
 func executeCopyTask(conn *Connection, task webTaskData) {
 	defer common.Connections.Remove(conn.GetID())
+	conn.RefuseReplace()
 
 	stopKeepAlive := startKeepAliveTask(task, conn, 2*time.Minute)
 
 	status := http.StatusOK
 	if err := conn.Copy(task.Path, task.Target); err != nil {
-		status = getMappedStatusCode(err)
+		status = trashStatusCode(err)
 	}
 
 	stopKeepAlive()

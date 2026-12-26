@@ -279,6 +279,19 @@ func (c *Connection) handleUploadToNewFile(fs vfs.Fs, resolvedPath, filePath, re
 		c.Log(logger.LevelInfo, "denying file write due to quota limits")
 		return nil, common.ErrQuotaExceeded
 	}
+	// ContentLength is -1 for a chunked PUT, i.e. unknown: this check then
+	// only enforces the margin floor and CapWriteSizeToDisk below does the
+	// real work. A new file frees nothing, hence freedBytes 0.
+	incomingSize := int64(0)
+	if c.request != nil && c.request.ContentLength > 0 {
+		incomingSize = c.request.ContentLength
+	}
+	diskBudget, err := common.CheckDiskCapacity(fs, resolvedPath, incomingSize, 0)
+	if err != nil {
+		c.Log(logger.LevelInfo, "denying file write due to physical disk capacity, path %q, incoming size %d: %v",
+			requestPath, incomingSize, err)
+		return nil, err
+	}
 	if _, err := common.ExecutePreAction(c.BaseConnection, common.OperationPreUpload, resolvedPath, requestPath, 0, 0); err != nil {
 		c.Log(logger.LevelDebug, "upload for file %q denied by pre action: %v", requestPath, err)
 		return nil, c.GetPermissionDeniedError()
@@ -293,6 +306,7 @@ func (c *Connection) handleUploadToNewFile(fs vfs.Fs, resolvedPath, filePath, re
 
 	// we can get an error only for resume
 	maxWriteSize, _ := c.GetMaxWriteSize(diskQuota, false, 0, fs.IsUploadResumeSupported())
+	maxWriteSize = common.CapWriteSizeToDisk(maxWriteSize, diskBudget)
 
 	baseTransfer := common.NewBaseTransfer(file, c.BaseConnection, cancelFn, resolvedPath, filePath, requestPath,
 		common.TransferUpload, 0, 0, maxWriteSize, 0, true, fs, transferQuota)
@@ -309,6 +323,28 @@ func (c *Connection) handleUploadToExistingFile(fs vfs.Fs, resolvedPath, filePat
 	if !diskQuota.HasSpace || !transferQuota.HasUploadSpace() {
 		c.Log(logger.LevelInfo, "denying file write due to quota limits")
 		return nil, common.ErrQuotaExceeded
+	}
+	// fileSize is the pre-existing file's on-disk size (used below for quota
+	// bookkeeping), not the incoming PUT body size -- that comes from the
+	// request's Content-Length instead, and is -1/unknown for a chunked PUT.
+	// An overwrite in place goes through fs.Create with O_TRUNC below, so the
+	// old bytes are released before the new ones land and count towards this
+	// upload's budget. An atomic upload (SFTPGo >= 2.8.0) writes to a separate
+	// temporary file and keeps the existing one until it completes, so it
+	// frees nothing upfront.
+	freedBytes := int64(0)
+	if filePath == resolvedPath {
+		freedBytes = fileSize
+	}
+	incomingSize := int64(0)
+	if c.request != nil && c.request.ContentLength > 0 {
+		incomingSize = c.request.ContentLength
+	}
+	diskBudget, err := common.CheckDiskCapacity(fs, resolvedPath, incomingSize, freedBytes)
+	if err != nil {
+		c.Log(logger.LevelInfo, "denying file write due to physical disk capacity, path %q, incoming size %d: %v",
+			requestPath, incomingSize, err)
+		return nil, err
 	}
 	if _, err := common.ExecutePreAction(c.BaseConnection, common.OperationPreUpload, resolvedPath, requestPath,
 		fileSize, os.O_TRUNC); err != nil {
@@ -344,6 +380,8 @@ func (c *Connection) handleUploadToExistingFile(fs vfs.Fs, resolvedPath, filePat
 	}
 
 	vfs.SetPathPermissions(fs, filePath, c.User.GetUID(), c.User.GetGID())
+
+	maxWriteSize = common.CapWriteSizeToDisk(maxWriteSize, diskBudget)
 
 	baseTransfer := common.NewBaseTransfer(file, c.BaseConnection, cancelFn, resolvedPath, filePath, requestPath,
 		common.TransferUpload, 0, initialSize, maxWriteSize, truncatedSize, false, fs, transferQuota)

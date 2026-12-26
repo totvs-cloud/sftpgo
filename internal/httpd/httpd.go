@@ -178,6 +178,8 @@ const (
 	webClientGetPDFPathDefault            = "/web/client/getpdf"
 	webClientExistPathDefault             = "/web/client/exist"
 	webClientTasksPathDefault             = "/web/client/tasks"
+	webClientDiskUsagePathDefault         = "/web/client/disk-usage"
+	webClientTrashPathDefault             = "/web/client/trash"
 	webStaticFilesPathDefault             = "/static"
 	webOpenAPIPathDefault                 = "/openapi"
 	// MaxRestoreSize defines the max size for the loaddata input file
@@ -264,6 +266,8 @@ var (
 	webClientSharePath             string
 	webClientEditFilePath          string
 	webClientDirsPath              string
+	webClientDiskUsagePath         string
+	webClientTrashPath             string
 	webClientSearchPath            string
 	webClientDownloadZipPath       string
 	webClientProfilePath           string
@@ -1318,6 +1322,8 @@ func updateWebClientURLs(baseURL string) {
 	webClientGetPDFPath = path.Join(baseURL, webClientGetPDFPathDefault)
 	webClientExistPath = path.Join(baseURL, webClientExistPathDefault)
 	webClientTasksPath = path.Join(baseURL, webClientTasksPathDefault)
+	webClientDiskUsagePath = path.Join(baseURL, webClientDiskUsagePathDefault)
+	webClientTrashPath = path.Join(baseURL, webClientTrashPathDefault)
 	webStaticFilesPath = path.Join(baseURL, webStaticFilesPathDefault)
 	webOpenAPIPath = path.Join(baseURL, webOpenAPIPathDefault)
 }

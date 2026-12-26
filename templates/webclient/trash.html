@@ -1,0 +1,54 @@
+{{- /* Lixeira do WebClient. A lista, os textos e as acoes sao do modulo "trash" de tcloud-webclient.js. */ -}}
+{{- template "base" .}}
+
+{{- define "extra_css"}}
+<link href="{{.StaticURL}}/assets/plugins/custom/datatables/datatables.bundle.css" rel="stylesheet" type="text/css"/>
+{{- end}}
+
+{{- define "page_body"}}
+{{- template "errmsg" ""}}
+<div class="card shadow-sm">
+    <div class="card-header bg-light">
+        <h3 data-i18n="tcloud.trash.title" class="card-title section-title">Trash</h3>
+    </div>
+    <div id="card_body" class="card-body">
+        <div id="loader" class="align-items-center text-center my-10">
+            <span class="spinner-border w-15px h-15px text-muted align-middle me-2"></span>
+            <span data-i18n="general.loading" class="text-gray-700">Loading...</span>
+        </div>
+        <div id="card_content" class="d-none">
+            <p id="tcloud_trash_note"></p>
+            <p id="tcloud_trash_scope"></p>
+            <div class="d-flex flex-stack flex-wrap mt-4 mb-5">
+                <div class="d-flex align-items-center position-relative my-2">
+                    <i class="ki-solid ki-magnifier fs-1 position-absolute ms-6"></i>
+                    <input name="search" data-i18n="[placeholder]general.search" type="text" data-table-filter="search"
+                        class="form-control rounded-1 w-250px ps-15 me-5" placeholder="Search" />
+                </div>
+                <div class="d-flex align-items-center justify-content-end flex-wrap gap-4 my-2">
+                    <span id="tcloud_trash_total"></span>
+                    <button id="tcloud_trash_empty" type="button" class="btn btn-light-danger" disabled>
+                        <span data-i18n="tcloud.trash.empty_all">Empty trash</span>
+                    </button>
+                </div>
+            </div>
+            <table id="tcloud_trash_table" class="table align-middle table-row-dashed fs-6 gy-5">
+                <thead>
+                    <tr class="text-start text-muted fw-bold fs-6 gs-0">
+                        <th data-i18n="general.name">Name</th>
+                        <th data-i18n="tcloud.trash.col_from">Original folder</th>
+                        <th data-i18n="tcloud.trash.col_deleted">Deleted on</th>
+                        <th data-i18n="general.size">Size</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody class="text-gray-800 fw-semibold"></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{{- end}}
+
+{{- define "extra_js"}}
+<script {{- if .CSPNonce}} nonce="{{.CSPNonce}}"{{- end}} src="{{.StaticURL}}/assets/plugins/custom/datatables/datatables.bundle.js"></script>
+{{- end}}
